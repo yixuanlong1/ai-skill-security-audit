@@ -38,6 +38,25 @@ function Scan-File {
 if (-not (Test-Path -LiteralPath $Path)) { throw "Path not found: $Path" }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $item = Get-Item -LiteralPath $Path
+# Detect ZIP content by its file signature, not only by its filename extension.
+# This supports ZIP-based .skill packages while still rejecting non-ZIP files.
+$isZipArchive = $false
+if (-not $item.PSIsContainer) {
+    $signatureStream = [System.IO.File]::OpenRead($item.FullName)
+    try {
+        $signature = New-Object byte[] 4
+        $bytesRead = $signatureStream.Read($signature, 0, 4)
+        if ($bytesRead -ge 4) {
+            $isZipArchive = (
+                ($signature[0] -eq 0x50 -and $signature[1] -eq 0x4B -and $signature[2] -eq 0x03 -and $signature[3] -eq 0x04) -or
+                ($signature[0] -eq 0x50 -and $signature[1] -eq 0x4B -and $signature[2] -eq 0x05 -and $signature[3] -eq 0x06) -or
+                ($signature[0] -eq 0x50 -and $signature[1] -eq 0x4B -and $signature[2] -eq 0x07 -and $signature[3] -eq 0x08)
+            )
+        }
+    } finally {
+        $signatureStream.Dispose()
+    }
+}
 if ($item.PSIsContainer) {
     $root = $item.FullName
     Get-ChildItem -LiteralPath $root -File -Recurse -Force | ForEach-Object {
@@ -45,7 +64,7 @@ if ($item.PSIsContainer) {
         try { Scan-File $relative ([System.IO.File]::ReadAllBytes($_.FullName)) }
         catch { Add-Finding $relative "LOW" "Read error" $_.Exception.Message "Check file permissions and retry." }
     }
-} elseif ($item.Extension -ieq ".zip") {
+} elseif ($isZipArchive) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipFile]::OpenRead($item.FullName)
@@ -61,7 +80,7 @@ if ($item.PSIsContainer) {
             } catch { Add-Finding $entry.FullName "LOW" "Read error" $_.Exception.Message "Check archive integrity and retry." }
         }
     } finally { $archive.Dispose() }
-} else { throw "Input must be a folder or .zip archive." }
+} else { throw "Input must be a folder or ZIP-based skill archive; ZIP file signature was not detected." }
 $inventoryPath = Join-Path $OutputDirectory "inventory.csv"
 $findingsPath = Join-Path $OutputDirectory "findings.csv"
 $summaryPath = Join-Path $OutputDirectory "summary.txt"
